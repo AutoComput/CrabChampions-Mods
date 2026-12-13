@@ -138,7 +138,17 @@ if ($ue4ssDump -or $gameCrashFolder) {
 }
 
 # --- Redact the Windows username from text files ---
-$redactions = @($env:USERPROFILE, $env:USERNAME) | Where-Object { $_ } | Sort-Object Length -Descending
+# Every form the profile path can take: long, 8.3 short (C:\Users\JOHNDO~1), with forward
+# slashes, URL-encoded, plus the folder name on its own (it can differ from the user name).
+$profilePaths = @($env:USERPROFILE)
+try { $profilePaths += (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:USERPROFILE).ShortPath } catch { }
+$redactions = @()
+foreach ($profilePath in ($profilePaths | Where-Object { $_ })) {
+    $leaf = Split-Path $profilePath -Leaf
+    $redactions += $profilePath, $profilePath.Replace('\', '/'), $profilePath.Replace('\', '\\'), [uri]::EscapeDataString($profilePath), $leaf, [uri]::EscapeDataString($leaf)
+}
+$redactions += $env:USERNAME
+$redactions = $redactions | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending
 Get-ChildItem $stagingFolder -Recurse -File | Where-Object { $textExtensions -contains $_.Extension.ToLower() } | ForEach-Object {
     $content = [System.IO.File]::ReadAllText($_.FullName)
     $redacted = $content
