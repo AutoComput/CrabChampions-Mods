@@ -15,7 +15,7 @@ Fire rate, clip size and reload are tuned so the weapon is about as strong as a 
   cards rolling downwards: the card in the middle row is full size and bright, the three rows above and below
   are flatter and dimmer as they wrap around the drum. The roll is shown in two phases of three reels.
 - Phase 1:
-  - **BODY** (red): the stock weapon whose model, sounds and animations you get, with its icon.
+  - **BODY** (red): the stock weapon whose model, sounds and animations you get, with its icon when one really depicts it (the game reuses a few generic icons across weapons, so a body without a fitting icon shows none).
   - **SHOT** (blue): the projectile, with its damage and speed, and tags such as homing, bounces, pierces or explodes.
   - **SPEED** (orange): shots per second and the fire mode (Auto, or Burst xN with bursts per second).
 - The reels slow down and stop left to right; the middle row of a stopped reel reads LOCKED and pops briefly.
@@ -30,9 +30,9 @@ Fire rate, clip size and reload are tuned so the weapon is about as strong as a 
   hands. A card at the bottom of the screen then shows the weapon: its name, body / shot / pattern, and fire rate,
   clip size, reload time and power. Its colour is the power tier: common grey, uncommon green, rare blue, epic
   purple, legendary gold.
-- Sounds, all the game's own: a soft tick as each reel stops, a sound by power tier when POWER stops (the
+- Sounds, all the game's own: quiet ticks while the reels spin (like a slot machine, slowing as the reels stop), a short sound as each reel stops, a sound by power tier when POWER stops (the
   game's common, epic and legendary pickup sounds), and a bigger one at the equip, grander for higher tiers.
-  `sounds = false` in the settings turns them off; `soundVolume` (0 to 2) sets their volume. A sound the game
+  `sounds = false` in the settings turns them all off, `spinTicks = false` only the spin ticks; `soundVolume` (0 to 2) sets their volume. A sound the game
   has not loaded at that moment is skipped.
 - The reels stay a second so you can read them, then fade away. The weapon card stays for about 12 seconds,
   then fades too.

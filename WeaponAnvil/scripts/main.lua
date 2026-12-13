@@ -33,7 +33,8 @@
 -- stops (5.8 s in), the weapon is equipped and the anvil slams; the reels fade away,
 -- while a card at the bottom keeps showing the weapon's name, parts and main stats for
 -- 12 seconds, coloured by its power tier (cards.lua). Sounds (sounds.lua): a tick per
--- stopping reel, a sound by power tier when POWER stops and another at the equip.
+-- card crossing a spinning reel's centre row (a rattle), a tick per stopping reel, a sound
+-- by power tier when POWER stops and another at the equip.
 --
 -- Confirmed live on 2026-12-12 (game build of 2026-11-14, solo host, lobby):
 --   * CrabGS.CurrentIslandType is 1 in the lobby.
@@ -141,6 +142,8 @@ local defaultConfig = {
     powerBand = { min = 0.7, max = 1.3 },
     -- false: the reveal plays no sounds.
     sounds = true,
+    -- false: no ticks while the reels spin (the other sounds stay). Needs sounds = true.
+    spinTicks = true,
     -- Volume of the reveal's sounds: 0 (silent) to 2. 1 is the volume set in sounds.lua.
     soundVolume = 1.0,
     pollIntervalMs = 250,
@@ -468,12 +471,6 @@ local function getShortNameOrEmpty(object)
     return isValidObject(object) and getShortName(object) or ""
 end
 
--- Returns an object's path for StaticFindObject ("/Game/UI/Icon/T_X.T_X"), or nil.
-local function getObjectPath(object)
-    if not isValidObject(object) then return nil end
-    return object:GetFullName():match("^%S+%s+(.+)$")
-end
-
 -- Returns the stock weapon name a forged weapon was built on, or nil for any other name.
 local function getBodyNameFromCloneName(weaponName)
     local bodyWord = weaponName:match("^" .. clonePrefix .. "%d+_%d+_(.+)$")
@@ -647,6 +644,32 @@ local function logBaselineOnce(baseline)
     end
 end
 
+-- Icons of the BODY cards by weapon (short name without the DA_Weapon_ prefix). The game's
+-- weapon assets share five generic silhouette icons, so the icon on the asset is often a
+-- different weapon (the Arcane Wand has the crossbow one, the Minigun, Sniper, Seagle,
+-- Burst Pistol and Auto Shotgun the rifle one, the Blade Launcher the shotgun one, staffs and
+-- cannons the orb launcher one). A misleading icon is worse than none, so only a texture
+-- that really depicts the weapon is used, and any other body gets no icon (cards.lua then
+-- hides the icon box; the card keeps its height). Textures that are not loaded show none too.
+local iconFolder = "/Game/UI/Icon/Old/Weapon/"
+local bodyIconNames = {
+    AutoRifle = "Rifle", MarksmanRifle = "Rifle",
+    AutoShotgun = "Shotgun", PopcornShotgun = "Shotgun",
+    Crossbow = "Crossbow",
+    OrbLauncher = "OrbLauncher", ClusterLauncher = "OrbLauncher",
+    RocketLauncher = "CoconutLauncher",
+    Flamethrower = "Flamethrower",
+    BurstPistol = "BananaPistol", Seagle = "BananaPistol",
+}
+
+-- The icon texture path for a body's short name ("DA_Weapon_Crossbow"), or nil for none.
+local function getBodyIconPath(bodyShortName)
+    local iconName = bodyIconNames[tostring(bodyShortName):gsub("^" .. stockWeaponPrefix, "")]
+    if iconName == nil then return nil end
+    local textureName = "T_UI_Icon_" .. iconName .. "_Silhouette"
+    return iconFolder .. textureName .. "." .. textureName
+end
+
 -- Reads the bodies, projectiles, stat ranges and the stock weapons' power baseline from
 -- the game as plain data for roll.createRecipe. Returns the pools, or nil and a reason.
 local function collectPools()
@@ -664,7 +687,7 @@ local function collectPools()
             pools.bodies[#pools.bodies + 1] = {
                 shortName = getShortName(weaponAsset),
                 displayName = weaponAsset.Name:ToString(),
-                iconPath = getObjectPath(weaponAsset.Icon),
+                iconPath = getBodyIconPath(getShortName(weaponAsset)),
             }
             if isValidObject(weaponAsset.ProjectileDA) then
                 playerProjectileKeys[weaponAsset.ProjectileDA:GetFullName()] = true
@@ -987,12 +1010,14 @@ local function playSound(soundPath, volume, pitch)
     return true, nil
 end
 
--- Plays the first loaded candidate of a sound (see sounds.getSound), at the configured
--- volume. A candidate that is not loaded is logged once per session (DEBUG).
+-- Plays the first loaded candidate of a sound (see sounds.getSound), at its effective
+-- loudness times the configured volume (multiplier clamped to 0..sounds.maxMultiplier). A candidate that is not loaded is logged once per session (DEBUG).
 local function playFirstAvailableSound(spec)
-    local volume = math.max(0, math.min(4, spec.volume * config.soundVolume))
-    if volume <= 0 then return end
-    for _, soundPath in ipairs(spec.candidates) do
+    if config.soundVolume <= 0 then return end
+    for _, candidate in ipairs(spec.candidates) do
+        local soundPath = candidate.path
+        -- Each cue has its own volume, so the multiplier makes up the difference.
+        local volume = sounds.getMultiplier(spec.volume, candidate.cueVolume, config.soundVolume)
         local isPlayed, problem = playSound(soundPath, volume, spec.pitch)
         if isPlayed then return end
         if problem ~= "missing" then
@@ -1018,6 +1043,14 @@ local function playDueSounds(spin, elapsed)
     for _, event in ipairs(sounds.getDueEvents(previousElapsed, elapsed)) do
         local spec = sounds.getSound(event, spin.recipe.tier, spin.isEquipped)
         if spec then runCosmetic("sound:" .. event.name, playFirstAvailableSound, spec) end
+    end
+    if config.spinTicks then
+        local isTick, lastTickElapsed = sounds.getSpinTick(elapsed, spin.tickElapsed, cards.cardsPerReel)
+        spin.tickElapsed = lastTickElapsed
+        if isTick then
+            local spec = sounds.getSound({ name = "spinTick" })
+            if spec then runCosmetic("sound:spinTick", playFirstAvailableSound, spec) end
+        end
     end
 end
 
@@ -1286,6 +1319,8 @@ local function forgeAtAnvil()
         isEquipped = false,
         -- Seconds since the key press at the last tick that played sounds (nil: none yet).
         soundElapsed = nil,
+        -- Seconds since the key press at which the last spin tick played (nil: none yet).
+        tickElapsed = nil,
         isResultPopDone = false,
         areReelsRemoved = false,
     }

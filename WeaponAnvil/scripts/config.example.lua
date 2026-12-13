@@ -40,6 +40,11 @@ return {
     -- power tier when POWER stops, and one at the equip. false turns them all off.
     sounds = true,
 
+    -- Quiet ticks while the reels spin, like a slot machine: one each time a card passes
+    -- a reel's middle row, slowing down as the reels stop. false keeps the other sounds.
+    -- Has no effect when sounds is false.
+    spinTicks = true,
+
     -- Volume of those sounds: 0 (silent) to 2. 1 is the normal volume.
     soundVolume = 1.0,
 
