@@ -1,0 +1,15 @@
+# Line endings are pinned here, so diffs stay clean whatever core.autocrlf is set to
+# on a machine (the Windows CI runner included). Files are stored LF and checked out LF,
+# except batch files: cmd.exe needs CRLF.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary
+*.gif binary
+*.png binary
+*.jpg binary
+*.zip binary
+*.dll binary
+*.pak binary

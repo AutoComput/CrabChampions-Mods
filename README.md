@@ -29,6 +29,23 @@ Crab Champions\CrabChampions\Binaries\Win64\ue4ss\Mods\
 
 Each zip contains a single `<ModName>\` folder with an `enabled.txt`, so the mod turns itself on without editing `mods.txt`. See the mod's own README for details.
 
+## Developing
+
+```powershell
+# Once: point the scripts at your game folder (or set CRAB_CHAMPIONS_DIR)
+Set-Content .gamepath 'C:\Program Files (x86)\Steam\steamapps\common\Crab Champions'
+
+# Link every mod in this repo into the game's UE4SS Mods folder (junctions, no admin)
+powershell -ExecutionPolicy Bypass -File .\dev-link.ps1
+
+# Start a new mod from templates\NewMod, already linked
+powershell -ExecutionPolicy Bypass -File .\new-mod.ps1 -Name MyNewMod -Link
+```
+
+With the mods linked, edits in this repo are live: press **Ctrl+R** in game to hot-reload.
+`dev-link.ps1 -Status` shows what is linked; `-Unlink` removes the links. Any copy that was
+already installed is moved to `ue4ss\ModBackups\`, never deleted.
+
 ## Releasing
 
 Releases are automated. Tagging a mod builds and publishes it:
