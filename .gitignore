@@ -8,9 +8,8 @@ dist/
 .gamepath
 .ue4ss-shared
 
-# Data extracted from the game itself: kept locally for reference, not published.
-docs/game/values/
-docs/game/pak-file-list.txt
+# Notes and data about the game's internals: kept locally for reference, not published.
+docs/game/
 
 # Python caches from the helper tools.
 __pycache__/

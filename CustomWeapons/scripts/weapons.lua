@@ -8,8 +8,7 @@
 --   stats        optional overrides: any number or true/false property of CrabWeaponDA,
 --                such as BaseFireRate, BaseClipSize, ReloadDuration, BaseSpread,
 --                ShotsPerBurst, bDualWield
--- Asset names are listed in the repository under docs/game/values/ (CrabWeaponDA.tsv,
--- CrabProjectileDA.tsv).
+-- Asset names can be looked up in the running game with the UE4SS live view.
 
 return {
     {
