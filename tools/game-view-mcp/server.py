@@ -324,10 +324,16 @@ def capture(max_width: int = 1280, region=None) -> tuple[PILImage.Image, dict]:
         warnings.append(f"PrintWindow failed ({exc}); fell back to a screen grab.")
         img = None
     if img is None:
-        img, method = _capture_screen(x, y, w, h)
+        # A screen grab copies whatever is on screen in the game's rectangle. With the game
+        # in the background that would be other windows, so refuse instead of returning them.
         if not foreground:
-            warnings.append("The game is not the foreground window, so the screen grab may "
-                            "include other windows that overlap it.")
+            raise GameViewError("PrintWindow gave no image and the game is not the foreground "
+                                "window, so a screen grab could show other windows. Bring the "
+                                "game to the foreground (focus_window) and try again.")
+        img, method = _capture_screen(x, y, w, h)
+        if win32gui.GetForegroundWindow() != hwnd:  # focus changed during the grab
+            raise GameViewError("The game lost the foreground during the screen grab; the "
+                                "image was discarded. Try again.")
         if _is_blank(img):
             warnings.append("The screen grab is also blank (the game may be showing a black "
                             "screen, or uses exclusive fullscreen).")

@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/4piu/UE4SS-mcp@v0.2.3",
+        "git+https://github.com/4piu/UE4SS-mcp@a2752bd7ae6f5a26d4db752447c2a812e6d56a86",
         "ue4ss-mcp-server"
       ]
     },

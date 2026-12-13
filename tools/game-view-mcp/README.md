@@ -48,7 +48,8 @@ or use `uv run --script tools/game-view-mcp/server.py <command> ...`.
 - Capture uses `PrintWindow` with `PW_RENDERFULLCONTENT`, which works while the game is in the
   background or partly covered. If that comes back blank (for example in exclusive fullscreen), it
   falls back to a screen grab of the window rectangle. The result text says which method was used,
-  and warns that the grab may include overlapping windows when the game is not in front.
+  The fallback only runs while the game is the foreground window; otherwise `screenshot`
+  returns an error, so other windows are never captured.
 - A minimized window cannot be captured: `screenshot` returns an error instead of restoring it.
 - Windows' foreground-lock rules can refuse focus changes. If focus fails, click the game once by hand.
 - Input to a game running as administrator is blocked (UIPI) unless the server also runs elevated.
