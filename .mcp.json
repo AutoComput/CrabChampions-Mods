@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "ue4ss-mcp": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/4piu/UE4SS-mcp@v0.2.3",
+        "ue4ss-mcp-server"
+      ]
+    },
+    "game-view": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--script",
+        "tools/game-view-mcp/server.py"
+      ]
+    }
+  }
+}
