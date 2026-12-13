@@ -10,7 +10,8 @@
 --   phase1Spin  three reels (BODY | SHOT | SPEED) roll and stop left to right
 --   phase1Hold  the stopped reels stay so they can be read
 --   phase1Fade  they fade out
---   phase2Spin  three new reels (PATTERN | MAGAZINE | POWER) in the same places roll and stop
+--   phase2Spin  three new reels (MAGAZINE | POWER | PATTERN) in the same places roll and stop;
+--               PATTERN, which changes the weapon the most, is the last and waits longest
 --   phase2Hold  the weapon is equipped as this starts (anvil slam, result card); reels stay
 --   phase2Fade  the reels fade out; the result card stays
 --   result      only the result card shows (the fast loop is off)
@@ -18,9 +19,10 @@
 --   done        nothing left on screen
 local reveal = {}
 
--- Seconds after its phase starts at which each reel stops, left to right.
+-- Seconds after its phase starts at which each reel stops, left to right. Phase 2's last
+-- reel (PATTERN) waits 1.0 s after the one before it instead of 0.6 s, for suspense.
 local phase1LockSeconds = { 1.0, 1.6, 2.2 }
-local phase2LockSeconds = { 1.1, 1.8, 2.6 }
+local phase2LockSeconds = { 1.0, 1.6, 2.6 }
 -- Full turns of the drum per reel (one turn = one pass of every card) before it stops.
 reveal.reelTurns = { 1, 2, 3 }
 -- Phase 1's stopped reels stay this long, then fade out over phaseFadeSeconds.
@@ -40,6 +42,8 @@ reveal.popAmount = 0.12
 -- can come back a hair short after subtracting the start again. A reel counts as stopped
 -- this close to its lock time.
 local lockToleranceSeconds = 1e-9
+-- Shared with sounds.lua, so a reel's stop sound fires on the tick that shows it stopped.
+reveal.lockToleranceSeconds = lockToleranceSeconds
 
 local function getLastLock(lockSeconds)
     return lockSeconds[#lockSeconds]
@@ -50,9 +54,9 @@ local phase2StartSeconds = getLastLock(phase1LockSeconds) + reveal.phaseHoldSeco
 -- kinds: the roll.reelKinds shown on the three reels.
 reveal.phases = {
     { kinds = { "body", "shot", "speed" }, startSeconds = 0, lockSeconds = phase1LockSeconds },
-    { kinds = { "pattern", "magazine", "power" }, startSeconds = phase2StartSeconds, lockSeconds = phase2LockSeconds },
+    { kinds = { "magazine", "power", "pattern" }, startSeconds = phase2StartSeconds, lockSeconds = phase2LockSeconds },
 }
--- The weapon is equipped when phase 2's last reel stops (about 6 seconds in).
+-- The weapon is equipped when phase 2's last reel (PATTERN) stops (5.8 seconds in).
 reveal.equipSeconds = phase2StartSeconds + getLastLock(phase2LockSeconds)
 
 -- The steps as { name, endSeconds } (seconds since the key press), in order.

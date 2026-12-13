@@ -7,6 +7,16 @@
 -- cards carry a marker text in their hidden LootPoolText and only marked cards are ever
 -- removed. Every function here may throw; main.lua calls them under pcall.
 --
+-- Cached cards: the widgets are kept in `state` between ticks. A UE4SS object wrapper
+-- holds a raw pointer, so once a card leaves the screen without this file removing it
+-- and the game collects it, the address can hold another object: IsValid() is then true
+-- but the methods are someone else's (seen live: "attempt to call a nil value (method
+-- 'SetRenderOpacity')"). So every cached card is checked before use (getCardCondition):
+-- still valid, still the same object (its full name, recorded at creation, matches: UE
+-- does not reuse object names within a session), and still in the viewport. A card that
+-- fails is dropped from `state` and never touched again, not even to remove it, and
+-- counted for main.lua's log (cards.takeLostReport).
+--
 -- Layout is in viewport (slate) units: viewport pixels divided by the viewport scale.
 -- A card is 540 x 142 units with a one-line description (measured live). All cards are
 -- anchored at their centre; render transforms scale and move them around that centre.
@@ -37,17 +47,66 @@ local visible, collapsed, hidden = 0, 1, 2
 
 local slotCount = 3
 
--- Widgets the mod created in this session. Checked with IsValid before every use.
+-- Widgets the mod created in this session. Checked with getCardCondition before every use.
 local state = { hint = nil, reels = {}, result = nil, drum = { scale = 1, radius = 300 }, resultScale = 1 }
 -- Icon path last put on each card, so the brush is only set when it changes.
 local appliedIcons = setmetatable({}, { __mode = "k" })
+-- Full name of each card this session created, by wrapper: the card's identity.
+local cardNames = setmetatable({}, { __mode = "k" })
+-- Cards found unusable since the last report, by condition ("offScreen", "replaced", "gone").
+local lostCards = {}
 
 local function isValidObject(object)
     return object ~= nil and object:IsValid()
 end
 
-local function isOnScreen(widget)
-    return isValidObject(widget) and widget:IsInViewport()
+-- "ok" when a cached card can be used. Otherwise "gone" (collected, or never ours),
+-- "replaced" (the address holds another object now) or "offScreen" (still our card, but
+-- something took it out of the viewport). Order matters: GetFullName exists on every
+-- object, so it is asked before any widget method.
+local function getCardCondition(widget)
+    local name = cardNames[widget]
+    if name == nil or not widget:IsValid() then return "gone" end
+    if widget:GetFullName() ~= name then return "replaced" end
+    if not widget:IsInViewport() then return "offScreen" end
+    return "ok"
+end
+
+local function noteLost(condition)
+    lostCards[condition] = (lostCards[condition] or 0) + 1
+end
+
+-- The card if it can be used, else nil (and counted as lost). The caller drops it from state.
+local function checkCard(widget)
+    if widget == nil then return nil end
+    local condition = getCardCondition(widget)
+    if condition == "ok" then return widget end
+    noteLost(condition)
+    return nil
+end
+
+-- state.hint or state.result if still usable; a lost one is dropped from state.
+local function getStateCard(key)
+    local card = checkCard(state[key])
+    if card == nil then state[key] = nil end
+    return card
+end
+
+-- A card of a reel if still usable; a lost one is dropped from the reel.
+local function getReelCard(reel, position)
+    local card = reel and checkCard(reel.cards[position])
+    if reel and card == nil then reel.cards[position] = nil end
+    return card
+end
+
+-- "2 offScreen, 1 replaced" for the cards lost since the last call, or nil when none.
+function cards.takeLostReport()
+    local parts = {}
+    for _, condition in ipairs({ "offScreen", "replaced", "gone" }) do
+        if lostCards[condition] then parts[#parts + 1] = string.format("%d %s", lostCards[condition], condition) end
+    end
+    lostCards = {}
+    return #parts > 0 and table.concat(parts, ", ") or nil
 end
 
 local function setText(textBlock, text)
@@ -65,8 +124,11 @@ local function isMarked(widget)
     return isValidObject(marker) and marker:GetText():ToString() == markerText
 end
 
+-- Removes a card of this session from the screen. A card that is no longer ours is only
+-- counted: calling RemoveFromParent on whatever now sits at its address could take one
+-- of the game's widgets away.
 local function removeWidget(widget)
-    if isValidObject(widget) then widget:RemoveFromParent() end
+    if checkCard(widget) then widget:RemoveFromParent() end
 end
 
 -- Viewport size in slate units, or 1920 x 1080 when it cannot be read.
@@ -90,6 +152,7 @@ local function createCard(x, y, scale)
     local card = widgetLibrary:Create(playerController, widgetClass, playerController)
     if not isValidObject(card) then error("the game refused to create a card") end
     -- Marked first, so a card is never left on screen unmarked.
+    cardNames[card] = card:GetFullName()
     card.LootPoolText:SetText(FText(markerText))
     setVisibility(card.LootPoolText, hidden)
     for _, name in ipairs({ "CostHorizontalBox", "SalvageHorizontalBox" }) do
@@ -139,8 +202,7 @@ end
 
 -- Shows the hint card (creating it when needed). Cheap when it is already up.
 function cards.showHint(title, message, keyName)
-    if not isOnScreen(state.hint) then
-        removeWidget(state.hint)
+    if getStateCard("hint") == nil then
         local width, height = getViewportSize(FindFirstOf("CrabPC"))
         state.hint = createCard(width / 2, height * hintTopShare + cardHeight / 2, 1)
         for _, name in ipairs({ "TypeText", "DescriptionText", "IconImage", "InteractControllerIcon" }) do
@@ -178,7 +240,7 @@ local rowAngle = 24
 local rowGapShare = 0.03
 -- Panel tint per reel kind (LinearColor for RarityBorder:SetBrushColor; kinds as in
 -- roll.reelKinds). The centre row of a reel has the full colour; the other rows are
--- darker. Phase 1 is red, blue, orange; phase 2 green, teal, pink. Pink and teal stay
+-- darker. Phase 1 is red, blue, orange; phase 2 teal, pink, green. Pink and teal stay
 -- clear of the tier colours (grey, green, blue, purple, gold) that the POWER reel takes
 -- when it stops.
 local reelColors = {
@@ -190,7 +252,7 @@ local reelColors = {
     power = { R = 0.95, G = 0.3, B = 0.55, A = 1 },
 }
 -- Reels shown when showReels gets no kinds (the first three).
-local defaultReelKinds = { "body", "shot", "pattern" }
+local defaultReelKinds = { "body", "shot", "speed" }
 local offCentreShade = 0.45
 -- Panel tint of the result card per power tier (see roll.lua).
 local tierColors = {
@@ -253,7 +315,8 @@ function cards.setReelFade(fade)
 end
 
 function cards.setResultOpacity(opacity)
-    if isValidObject(state.result) then state.result:SetRenderOpacity(math.max(0, math.min(1, opacity))) end
+    local card = getStateCard("result")
+    if card then card:SetRenderOpacity(math.max(0, math.min(1, opacity))) end
 end
 
 -- Replaces any spin cards with three reels. reelFaces[reel][position] is the first face
@@ -281,8 +344,8 @@ end
 
 -- Puts a face on one card of a reel. A card that is gone is skipped.
 function cards.setReelFace(reelIndex, position, face, message)
-    local reel = state.reels[reelIndex]
-    if reel then applyFace(reel.cards[position], face, message) end
+    local card = getReelCard(state.reels[reelIndex], position)
+    if card then applyFace(card, face, message) end
 end
 
 -- Places one card of a reel at a row offset on its drum, with an extra scale for the
@@ -290,8 +353,8 @@ end
 -- the others are darker with no message. Calls the game only when something changes.
 function cards.placeReelCard(reelIndex, position, rowOffset, popScale, centreMessage)
     local reel = state.reels[reelIndex]
-    local card = reel and reel.cards[position]
-    if not isValidObject(card) then return end
+    local card = getReelCard(reel, position)
+    if card == nil then return end
     local shown = reel.shown[position]
     local radians = math.rad(rowOffset * rowAngle)
     local facing = math.cos(radians)
@@ -338,7 +401,8 @@ function cards.lockReel(reelIndex, centrePosition, face, message)
         reel.color = tierColors[face.tier]
         if reel.shown[centrePosition] then reel.shown[centrePosition].isCentre = nil end
     end
-    applyFace(reel.cards[centrePosition], face, message)
+    local card = getReelCard(reel, centrePosition)
+    if card then applyFace(card, face, message) end
 end
 
 -- Shows the finished weapon low on the screen, tinted by its tier.
@@ -354,9 +418,10 @@ end
 
 -- Scales the result card for its pop (1 = normal size).
 function cards.popResult(popScale)
-    if not isValidObject(state.result) then return end
+    local card = getStateCard("result")
+    if card == nil then return end
     local scale = math.floor((state.resultScale or 1) * popScale * 1000 + 0.5) / 1000
-    state.result:SetRenderScale({ X = scale, Y = scale })
+    card:SetRenderScale({ X = scale, Y = scale })
 end
 
 -- Removes every card of this mod, also those an earlier session (before a mod reload)

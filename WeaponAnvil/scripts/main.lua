@@ -18,18 +18,22 @@
 -- areas and child projectiles, times projectiles per formation, times shots per second,
 -- with reloads). The stock weapons through the same model give the baseline (medians,
 -- read from the game at every forge). A forge rolls a target within powerBand (multiples
--- of the stock median), solves the fire rate for it, takes the clip from a rolled number
--- of seconds of fire (capped at 1.5x the stock median damage per magazine) and a reload
--- that grows with the magazine, and re-picks formation or projectile when the target is
--- out of reach.
+-- of the stock median), a formation (small, medium and big patterns about 38/35/27%) and
+-- a preferred fire rate near the body's own (0.4x to 2.5x its stock rate), then picks a
+-- projectile whose hit damage suits both (light projectiles for big patterns), solves
+-- the fire rate, takes the clip from a rolled number of seconds of fire (at least 4
+-- shots and 2.5 s; capped at 1.5x the stock median damage per magazine unless that floor
+-- needs more) and a reload that grows with the magazine, and re-picks the projectile
+-- (the formation only as a last resort) when the target is out of reach.
 --
 -- The roll is revealed like a slot machine in two phases (reveal.lua): three coloured
 -- reels (BODY, SHOT, SPEED), each a drum of cards rolling downwards, slow down and stop
 -- left to right on the rolled values, hold and fade; then three more in the same places
--- (PATTERN, MAGAZINE, POWER) do the same. When the last stops (about 6 s in), the weapon
--- is equipped and the anvil slams; the reels fade away, while a card at the bottom keeps
--- showing the weapon's name, parts and main stats for 12 seconds, coloured by its power
--- tier (cards.lua).
+-- (MAGAZINE, POWER, PATTERN) do the same, PATTERN last and after a longer wait. When it
+-- stops (5.8 s in), the weapon is equipped and the anvil slams; the reels fade away,
+-- while a card at the bottom keeps showing the weapon's name, parts and main stats for
+-- 12 seconds, coloured by its power tier (cards.lua). Sounds (sounds.lua): a tick per
+-- stopping reel, a sound by power tier when POWER stops and another at the equip.
 --
 -- Confirmed live on 2026-12-12 (game build of 2026-11-14, solo host, lobby):
 --   * CrabGS.CurrentIslandType is 1 in the lobby.
@@ -82,10 +86,21 @@
 -- from the value dump; reads fall back to defaults), that FormationType and FireMode read
 -- back as numbers, that one round fires a whole formation and each shot of a burst takes
 -- a round, and the two-phase reveal (24 new reel cards are created at the phase change).
+-- Not yet confirmed live: the reveal's sounds. playSound calls
+-- GameplayStatics:PlaySound2D on the class default object (parameters checked in the
+-- object dump: WorldContextObject, Sound, VolumeMultiplier, PitchMultiplier, StartTime,
+-- ConcurrencySettings, OwningActor, bIsUISound), with nil for the two optional objects;
+-- the sound assets are only found when the game has them loaded. sounds = false in
+-- config.lua turns every sound call off.
 --
 -- Nothing from the game is kept between ticks. The anvil is found again by its
 -- position, and the forged weapon by its name; the roll itself is plain Lua data. The
--- only exception is the card widgets in cards.lua, checked with IsValid before each use.
+-- only exception is the card widgets in cards.lua: before each use a card must still be
+-- valid, still the same object (full name) and still on screen, or it is dropped.
+-- Seen live on 2026-12-13: reel cards the mod had not removed went stale within 1-3 s
+-- (a call on one found another object's methods), once before the equip and once 1 s
+-- into phase 1 of a fresh forge. Not yet known what takes them off the screen; the mod
+-- logs "Cards of the reveal were lost" with the count per condition when it happens.
 --
 -- Settings: copy config.example.lua to config.lua in this folder and edit it.
 -- config.lua is never included in release zips, so updates keep your settings.
@@ -99,6 +114,7 @@ local modVersion = "0.1.0"
 local roll = require("roll")
 local cards = require("cards")
 local reveal = require("reveal")
+local sounds = require("sounds")
 
 ------------------------------------------------------------------------------
 -- Configuration
@@ -123,6 +139,10 @@ local defaultConfig = {
     -- How strong a forged weapon is, as multiples of the median stock weapon's modelled
     -- sustained damage per second. Each forge rolls a target evenly between min and max.
     powerBand = { min = 0.7, max = 1.3 },
+    -- false: the reveal plays no sounds.
+    sounds = true,
+    -- Volume of the reveal's sounds: 0 (silent) to 2. 1 is the volume set in sounds.lua.
+    soundVolume = 1.0,
     pollIntervalMs = 250,
     -- Circuit breaker: stop the mod after this many failed ticks in a row.
     maxConsecutiveErrors = 20,
@@ -360,6 +380,8 @@ local function validatePowerBand()
     config.powerBand = { min = clampedMin, max = clampedMax }
 end
 
+local minSoundVolume, maxSoundVolume = 0, 2
+
 -- Applies defaults, then known keys from config.lua.
 local function loadConfig()
     for key, defaultValue in pairs(defaultConfig) do
@@ -404,6 +426,12 @@ local function loadConfig()
         end
     end
     validatePowerBand()
+    if not isNumber(config.soundVolume) then
+        useDefault("soundVolume", "must be a number")
+    elseif config.soundVolume < minSoundVolume or config.soundVolume > maxSoundVolume then
+        logMessage("WARN", string.format("Setting 'soundVolume' clamped to %.1f..%.1f", minSoundVolume, maxSoundVolume))
+        config.soundVolume = math.max(minSoundVolume, math.min(maxSoundVolume, config.soundVolume))
+    end
 end
 
 -- Resolves everything the mod needs from the game. Returns true, or false and a reason.
@@ -921,14 +949,76 @@ local lockedMessage = "LOCKED"
 -- Starts the fast spin loop (defined with the scheduling code below) unless it runs already.
 local ensureSpinLoop
 
--- Card code is cosmetic: a failure is logged (rate limited) and never stops the mod.
--- Returns true when the call worked.
+-- Card and sound code is cosmetic: a failure is logged (rate limited) and never stops
+-- the mod. Returns true when the call worked.
 local function runCosmetic(label, callback, ...)
     local ok, problem = pcall(callback, ...)
     if not ok then
-        logRateLimited("cards:" .. label, "WARN", string.format("Card display failed (%s): %s", label, tostring(problem)))
+        logRateLimited("cards:" .. label, "WARN", string.format("Display failed (%s): %s", label, tostring(problem)))
     end
     return ok
+end
+
+------------------------------------------------------------------------------
+-- Sounds (cosmetic; which sound when is in sounds.lua)
+------------------------------------------------------------------------------
+
+local gameplayStaticsPath = "/Script/Engine.Default__GameplayStatics"
+local soundBaseClassPath = "/Script/Engine.SoundBase"
+-- Short asset names already logged as not loaded (plain strings), one line each per session.
+local reportedMissingSounds = {}
+
+-- Plays the sound asset at soundPath (an object path) once, as a 2D UI sound. Returns
+-- true when it was played, or false and "missing" (not loaded or not a sound) or another
+-- reason. Every argument of PlaySound2D is passed with its exact type: a wrong type in a
+-- game function call can crash the game outside of pcall's reach.
+local function playSound(soundPath, volume, pitch)
+    if type(soundPath) ~= "string" or not isNumber(volume) or not isNumber(pitch) then return false, "bad arguments" end
+    -- StaticFindObject only finds assets the game has loaded; nothing is loaded here.
+    local sound = StaticFindObject(soundPath)
+    if not isValidObject(sound) or not sound:IsA(soundBaseClassPath) then return false, "missing" end
+    local playerController = FindFirstOf("CrabPC")
+    if not isValidObject(playerController) then return false, "no player controller" end
+    local gameplayStatics = StaticFindObject(gameplayStaticsPath)
+    if not isValidObject(gameplayStatics) then return false, "GameplayStatics not found" end
+    -- WorldContextObject, Sound, VolumeMultiplier, PitchMultiplier, StartTime,
+    -- ConcurrencySettings (none), OwningActor (none), bIsUISound. "+ 0.0" makes floats.
+    gameplayStatics:PlaySound2D(playerController, sound, volume + 0.0, pitch + 0.0, 0.0, nil, nil, true)
+    return true, nil
+end
+
+-- Plays the first loaded candidate of a sound (see sounds.getSound), at the configured
+-- volume. A candidate that is not loaded is logged once per session (DEBUG).
+local function playFirstAvailableSound(spec)
+    local volume = math.max(0, math.min(4, spec.volume * config.soundVolume))
+    if volume <= 0 then return end
+    for _, soundPath in ipairs(spec.candidates) do
+        local isPlayed, problem = playSound(soundPath, volume, spec.pitch)
+        if isPlayed then return end
+        if problem ~= "missing" then
+            logRateLimited("sound:" .. tostring(problem), "DEBUG", "Sound skipped: " .. tostring(problem))
+            return
+        end
+        local shortName = sounds.getShortName(soundPath)
+        if not reportedMissingSounds[shortName] then
+            reportedMissingSounds[shortName] = true
+            logMessage("DEBUG", "Sound not loaded, trying the next one: " .. shortName)
+        end
+    end
+end
+
+-- Plays the sounds whose moment came since the last tick of this reveal (each exactly
+-- once, see sounds.getDueEvents). Call after the forge, so the equip sound knows whether
+-- it worked.
+local function playDueSounds(spin, elapsed)
+    local previousElapsed = spin.soundElapsed
+    -- Marked first, so a failure below is never repeated on the next tick.
+    spin.soundElapsed = elapsed
+    if not config.sounds or config.soundVolume <= 0 then return end
+    for _, event in ipairs(sounds.getDueEvents(previousElapsed, elapsed)) do
+        local spec = sounds.getSound(event, spin.recipe.tier, spin.isEquipped)
+        if spec then runCosmetic("sound:" .. event.name, playFirstAvailableSound, spec) end
+    end
 end
 
 -- Whether the mod may act right now: in the lobby, as the lone host, with a crab spawned.
@@ -978,6 +1068,16 @@ local function forgeRecipe(recipe)
     return true, nil
 end
 
+-- Logs cards that went missing without the mod removing them (see cards.lua): "offScreen"
+-- means something else took them out of the viewport, "replaced" that the game had
+-- already collected them and reused the address.
+local function reportLostCards(where)
+    local ok, report = pcall(cards.takeLostReport)
+    if ok and report then
+        logRateLimited("lostCards", "INFO", string.format("Cards of the reveal were lost (%s) during %s", report, where))
+    end
+end
+
 local function endSpin(reason)
     runState.spin = nil
     runCosmetic("removeSpinCards", cards.removeSpinCards)
@@ -1006,7 +1106,7 @@ local function createReelStates(reelCount)
     return reels
 end
 
--- The recipe's faces by reel kind ("body" ... "power").
+-- The recipe's faces by reel kind ("body" ... "pattern").
 local function getFacesByKind(recipe)
     local facesByKind = {}
     for _, face in ipairs(recipe.faces) do facesByKind[face.kind] = face end
@@ -1075,6 +1175,7 @@ local function forgeAndShowResult(spin, now)
     logMessage("DEBUG", string.format("Reels ran %d frames in %.2f s, longest gap %d ms",
         spin.tickCount, now - spin.startClock, math.floor(spin.longestTickGap * 1000 + 0.5)))
     local isForged, problem = forgeRecipe(spin.recipe)
+    spin.isEquipped = isForged
     if isForged then
         runCosmetic("showResult", cards.showResult, spin.recipe.resultFace, "EQUIPPED")
     else
@@ -1129,7 +1230,9 @@ local function onSpinTick()
     end
     updateReels(spin, state)
     if state.isEquipDue and not spin.isForged then forgeAndShowResult(spin, now) end
+    playDueSounds(spin, now - spin.startClock)
     updateResultCard(spin, state)
+    reportLostCards(state.name)
 end
 
 -- Runs when the interact key is pressed.
@@ -1179,6 +1282,10 @@ local function forgeAtAnvil()
         tickCount = 0,
         longestTickGap = 0,
         isForged = false,
+        -- Whether the forge worked (set at the equip), for the equip sound.
+        isEquipped = false,
+        -- Seconds since the key press at the last tick that played sounds (nil: none yet).
+        soundElapsed = nil,
         isResultPopDone = false,
         areReelsRemoved = false,
     }
@@ -1194,6 +1301,7 @@ local function updateHintCard(anvil, playerCharacter, isAllowed)
     else
         runCosmetic("hideHint", cards.hideHint)
     end
+    reportLostCards("the hint")
 end
 
 -- A forged weapon cannot be sent to other players, so it is swapped for its stock body

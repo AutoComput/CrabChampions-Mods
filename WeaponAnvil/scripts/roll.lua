@@ -14,7 +14,8 @@
 local roll = {}
 
 -- ECrabFormationType runs from 0 (Single) to 24 (LargeRing). 25 is "Random", which is
--- left out because nobody has tested what a weapon does with it.
+-- left out because nobody has tested what a weapon does with it (and the power model
+-- would need its projectile count).
 local lastFormationType = 24
 local automaticFireMode, burstFireMode = 0, 1
 
@@ -94,6 +95,16 @@ local normalItemWeight = 1
 -- How many forges back a part counts as recent.
 roll.historyLength = 3
 
+-- How often each size of formation rolls. The patterns are the fun part, so big ones are
+-- not rare: each size group gets this share of the forges, split evenly among the
+-- formations in it (by roll.getProjectileCount), so every formation can roll. A group's
+-- share is a base weight; the no-repeat weights above multiply it.
+local formationSizeGroups = {
+    { name = "1-3", maxCount = 3, share = 0.38 },
+    { name = "4-7", maxCount = 7, share = 0.35 },
+    { name = "8+", maxCount = math.huge, share = 0.27 },
+}
+
 local function pickRandom(list)
     return list[math.random(#list)]
 end
@@ -105,19 +116,21 @@ local function containsValue(list, value)
     return false
 end
 
-local function getItemWeight(key, currentKey, recentKeys)
+function roll.getHistoryWeight(key, currentKey, recentKeys)
     if currentKey ~= nil and key == currentKey then return currentItemWeight end
     if containsValue(recentKeys, key) then return recentItemWeight end
     return normalItemWeight
 end
 
 -- Picks one item of a non-empty list, weighted as above. getKey(item) gives the value
--- compared with currentKey (or nil) and recentKeys (a list, or nil). When every weight
+-- compared with currentKey (or nil) and recentKeys (a list, or nil). getBaseWeight(item)
+-- (optional) multiplies each weight, such as the formation size weights. When every weight
 -- is 0 (the list holds only the current item) the pick is uniform, so it never fails.
-function roll.pickWeighted(items, getKey, currentKey, recentKeys)
+function roll.pickWeighted(items, getKey, currentKey, recentKeys, getBaseWeight)
     local weights, totalWeight = {}, 0
     for index, item in ipairs(items) do
-        weights[index] = getItemWeight(getKey(item), currentKey, recentKeys)
+        weights[index] = roll.getHistoryWeight(getKey(item), currentKey, recentKeys)
+            * (getBaseWeight and getBaseWeight(item) or 1)
         totalWeight = totalWeight + weights[index]
     end
     if totalWeight <= 0 then return pickRandom(items) end
@@ -360,16 +373,37 @@ local magazineDamageCapMultiplier = 1.5
 -- Reload duration: this share of its position in the stock range is random, the rest
 -- follows the magazine damage (a bigger magazine reloads longer).
 local reloadRandomShare = 0.6
+-- Magazine floor: at least minClipShots shots and minMagazineSeconds of continuous fire,
+-- unless the stock body's own clip is smaller. The floor wins over the magazine damage
+-- cap: the cap is relaxed only as far as the floor needs.
+local minClipShots = 4
+local minMagazineSeconds = 2.5
+-- Fire rate style: each forge rolls a preferred rate (shots per second) evenly on a log
+-- scale between these multiples of its body's stock rate (within the stock range), so a
+-- Minigun body stays fast and a Sniper body slow-ish, and rates spread instead of piling
+-- up at the minimum. The rate is a soft goal: the parts are picked to reach the power
+-- target near it, and a recipe outside the window tries other parts.
+local bodyFireRateLowFactor, bodyFireRateHighFactor = 0.4, 2.5
+-- Projectile picks favour a modelled hit damage near the damage per shot the preferred
+-- rate needs, divided by the formation's projectile count (so big patterns get light
+-- projectiles and single shots heavy ones): a log-normal weight with this spread (0.7 is
+-- about a factor of two), times the no-repeat weight. Every projectile keeps a weight.
+local projectileFitSpread = 0.7
+local minProjectileFitWeight = 1e-4
 -- The solver refines fire rate, clip and reload this many times (they depend on each other).
 local solverPasses = 4
--- A recipe outside the band re-picks parts, at most this many tries in total, and at most
--- this many formation re-picks per projectile before the projectile is re-picked.
+-- A recipe that misses re-picks parts, at most this many tries in total. The projectile is
+-- re-picked first; the formation only changes after maxProjectileRepicks projectile tries,
+-- and only when the weapon is still outside the band (the pattern is kept otherwise).
 local maxBalanceAttempts = 12
+local maxProjectileRepicks = 8
 -- A recipe inside the band but further than this from its own target (as a log ratio,
 -- 0.15 is about 16%) also tries other parts. Heavy projectiles held at the slowest fire
 -- rate would otherwise all land at the top of the band, and most weapons would be gold.
 local targetTolerance = 0.15
-local maxFormationRepicksPerProjectile = 3
+-- How much being outside the fire rate window counts against a recipe (per log unit),
+-- next to missing the target (1 per log unit) and leaving the band (100 per log unit).
+local rateWindowWeight = 0.5
 
 local function clamp(value, low, high)
     return math.max(low, math.min(high, value))
@@ -551,9 +585,18 @@ local function solveExactFireRate(damagePerShot, clipSize, reloadSeconds, target
     return clamp(clipSize / secondsPerMagazine / shotsPerRateUnit, rateLow, rateHigh)
 end
 
+-- The magazine floor (see minClipShots) at this many shots per second; never below one
+-- whole burst.
+local function getClipFloor(shotsPerSecond, shotsPerRateUnit, bodyClipSize)
+    local floor = math.max(minClipShots, math.ceil(minMagazineSeconds * shotsPerSecond - 1e-9))
+    if bodyClipSize and bodyClipSize >= 1 then floor = math.min(floor, math.floor(bodyClipSize)) end
+    return math.max(shotsPerRateUnit, floor)
+end
+
 -- Solves fire rate, clip size and reload so that a weapon with this damage per shot lands
--- on the target sustained DPS. plan: { targetPower, magazineSeconds, reloadShare }.
--- Returns BaseFireRate, BaseClipSize, ReloadDuration; the caller models the result.
+-- on the target sustained DPS. plan: { targetPower, magazineSeconds, reloadShare,
+-- bodyClipSize }. Returns BaseFireRate, BaseClipSize, ReloadDuration; the caller models
+-- the result.
 local function solveFireRate(damagePerShot, fireMode, stats, ranges, baseline, plan)
     local shotsPerRateUnit = fireMode == burstFireMode and math.max(1, stats.ShotsPerBurst or 1) or 1
     local rateLow, rateHigh = getFireRateLimits(fireMode, stats, ranges)
@@ -561,16 +604,16 @@ local function solveFireRate(damagePerShot, fireMode, stats, ranges, baseline, p
     local magazineDamageCap = magazineDamageCapMultiplier * baseline.magazineDamage
     local magazineSeconds = plan.magazineSeconds
     local reloadSeconds = getReloadSeconds(baseline, plan.reloadShare, 0, magazineDamageCap)
-    -- A magazine holds at least one whole burst.
-    local minClipSize = shotsPerRateUnit
-    local fireRate, clipSize = rateLow, minClipSize
+    local fireRate, clipSize = rateLow, shotsPerRateUnit
     for _ = 1, solverPasses do
         -- sustained = damagePerShot x shotsPerSecond x m / (m + reload), solved for shotsPerSecond.
         local shotsPerSecond = targetDps * (magazineSeconds + reloadSeconds) / (magazineSeconds * damagePerShot)
         fireRate = clamp(shotsPerSecond / shotsPerRateUnit, rateLow, rateHigh)
         shotsPerSecond = fireRate * shotsPerRateUnit
-        clipSize = math.max(minClipSize, math.floor(magazineSeconds * shotsPerSecond + 0.5))
-        local maxClipSize = math.max(minClipSize, math.floor(magazineDamageCap / damagePerShot))
+        local clipFloor = getClipFloor(shotsPerSecond, shotsPerRateUnit, plan.bodyClipSize)
+        clipSize = math.max(clipFloor, math.floor(magazineSeconds * shotsPerSecond + 0.5))
+        -- The damage cap, relaxed to the floor: a heavy shot still gets its minimum magazine.
+        local maxClipSize = math.max(clipFloor, math.floor(magazineDamageCap / damagePerShot))
         if clipSize > maxClipSize then
             -- The capped clip empties sooner, so the gun must fire faster to keep the target:
             -- sustained = damagePerShot x clip / (clip / shotsPerSecond + reload).
@@ -581,7 +624,14 @@ local function solveFireRate(damagePerShot, fireMode, stats, ranges, baseline, p
         end
         reloadSeconds = getReloadSeconds(baseline, plan.reloadShare, damagePerShot * clipSize, magazineDamageCap)
     end
-    fireRate = solveExactFireRate(damagePerShot, clipSize, reloadSeconds, targetDps, shotsPerRateUnit, rateLow, rateHigh)
+    -- The exact rate for the final clip; a faster rate can raise the floor, so check twice.
+    for _ = 1, 2 do
+        fireRate = solveExactFireRate(damagePerShot, clipSize, reloadSeconds, targetDps, shotsPerRateUnit, rateLow, rateHigh)
+        local clipFloor = getClipFloor(fireRate * shotsPerRateUnit, shotsPerRateUnit, plan.bodyClipSize)
+        if clipSize >= clipFloor then break end
+        clipSize = clipFloor
+        reloadSeconds = getReloadSeconds(baseline, plan.reloadShare, damagePerShot * clipSize, magazineDamageCap)
+    end
     return fireRate, clipSize, reloadSeconds
 end
 
@@ -590,7 +640,8 @@ end
 ------------------------------------------------------------------------------
 -- Card faces: { kind, label, title, detail, iconPath (or nil), tier (or nil) }. The six
 -- reel kinds, in reveal order: phase 1 shows the first three, phase 2 the last three.
-roll.reelKinds = { "body", "shot", "speed", "pattern", "magazine", "power" }
+-- PATTERN stops last, right before the equip: it changes the weapon the most.
+roll.reelKinds = { "body", "shot", "speed", "magazine", "power", "pattern" }
 
 function roll.getBodyFace(body)
     return { kind = "body", label = "BODY", title = body.displayName, detail = "Model, sounds and animations", iconPath = body.iconPath }
@@ -658,7 +709,7 @@ local function rollFireMode()
     return math.random(0, 1) == 0 and automaticFireMode or burstFireMode
 end
 
--- A random face of a reel kind ("body" ... "power", or its index 1..6 in roll.reelKinds)
+-- A random face of a reel kind ("body" ... "pattern", or its index 1..6 in roll.reelKinds)
 -- while it spins. The values are plausible, not the roll's.
 function roll.getRandomFace(pools, kind)
     if type(kind) == "number" then kind = roll.reelKinds[kind] end
@@ -758,6 +809,51 @@ local function getFormationTypes(comparedCount, direction)
     return formationTypes
 end
 
+-- The size group (formationSizeGroups entry) of a projectile count.
+function roll.getFormationSizeGroup(count)
+    for _, group in ipairs(formationSizeGroups) do
+        if count <= group.maxCount then return group end
+    end
+    return formationSizeGroups[#formationSizeGroups]
+end
+
+-- Base weight of every formation: its group's share split among the group's formations.
+local formationBaseWeights = {}
+do
+    local groupSizes = {}
+    for formationType = 0, lastFormationType do
+        local group = roll.getFormationSizeGroup(roll.getProjectileCount(formationType))
+        groupSizes[group] = (groupSizes[group] or 0) + 1
+    end
+    for formationType = 0, lastFormationType do
+        local group = roll.getFormationSizeGroup(roll.getProjectileCount(formationType))
+        formationBaseWeights[formationType] = group.share / groupSizes[group]
+    end
+end
+
+function roll.getFormationWeight(formationType)
+    return formationBaseWeights[formationType] or 0
+end
+
+-- Modelled hit damage per projectile, cached (the balancer asks for it often).
+local hitDamageCache = setmetatable({}, { __mode = "k" })
+local function getHitDamage(projectile)
+    local damage = hitDamageCache[projectile]
+    if damage == nil then
+        damage = roll.getEffectiveHitDamage(projectile)
+        hitDamageCache[projectile] = damage
+    end
+    return damage
+end
+
+-- Weight of a projectile for a wanted hit damage: log-normal around it (see projectileFitSpread).
+local function getProjectileFitWeight(projectile, wantedHitDamage)
+    local damage = getHitDamage(projectile)
+    if damage <= 0 or wantedHitDamage <= 0 then return minProjectileFitWeight end
+    local logRatio = math.log(damage / wantedHitDamage)
+    return math.max(minProjectileFitWeight, math.exp(-logRatio * logRatio / (2 * projectileFitSpread ^ 2)))
+end
+
 -- Projectiles with a lower (direction -1) or higher (+1) modelled hit damage than the
 -- given one, never the held one (heldKey); all others when none qualifies.
 local function getProjectilesTowards(projectiles, comparedDamage, direction, heldKey)
@@ -765,7 +861,7 @@ local function getProjectilesTowards(projectiles, comparedDamage, direction, hel
     for _, projectile in ipairs(projectiles) do
         if projectile.key ~= heldKey then
             others[#others + 1] = projectile
-            local damage = roll.getEffectiveHitDamage(projectile)
+            local damage = getHitDamage(projectile)
             if (direction < 0 and damage < comparedDamage) or (direction > 0 and damage > comparedDamage) then
                 chosen[#chosen + 1] = projectile
             end
@@ -773,6 +869,13 @@ local function getProjectilesTowards(projectiles, comparedDamage, direction, hel
     end
     if #chosen > 0 then return chosen end
     return #others > 0 and others or projectiles
+end
+
+-- Picks a projectile from candidates whose hit damage suits wantedHitDamage, with the
+-- no-repeat weights.
+local function pickProjectileFor(candidates, wantedHitDamage, history, current)
+    return roll.pickWeighted(candidates, getProjectileKey, current.projectile, history.projectiles,
+        function(projectile) return getProjectileFitWeight(projectile, wantedHitDamage) end)
 end
 
 -- A list without one value (the held formation), so a re-pick can never give it back.
@@ -790,21 +893,55 @@ local function toLowerCaseSet(names)
     return set
 end
 
+-- The stock weapon a body is (pools.stockWeapons entry), or nil.
+local function findStockWeapon(pools, bodyName)
+    for _, weapon in ipairs(pools.stockWeapons or {}) do
+        if weapon.shortName == bodyName then return weapon end
+    end
+    return nil
+end
+
 -- Rolls the plan the solver aims for: a power within the band, seconds of fire per
--- magazine within the stock spread, and the random part of the reload.
-local function rollBalancePlan(band, baseline)
-    return {
+-- magazine within the stock spread, the random part of the reload, and the fire rate
+-- style: a preferred rate within bodyFireRateLowFactor..HighFactor of the body's stock
+-- rate (the window the balancer tries to stay in), all in shots per second. From the
+-- preferred rate follows the damage per shot the parts should have.
+local function rollBalancePlan(band, baseline, pools, bodyName, fireMode, stats)
+    local plan = {
         targetPower = band.min + math.random() * (band.max - band.min),
         magazineSeconds = baseline.magazineSecondsMin
             + math.random() * (baseline.magazineSecondsMax - baseline.magazineSecondsMin),
         reloadShare = math.random(),
     }
+    local shotsPerRateUnit = fireMode == burstFireMode and math.max(1, stats.ShotsPerBurst or 1) or 1
+    local rateLow, rateHigh = getFireRateLimits(fireMode, stats, pools.ranges)
+    local lowShots, highShots = rateLow * shotsPerRateUnit, rateHigh * shotsPerRateUnit
+    local stockWeapon = findStockWeapon(pools, bodyName)
+    local bodyShotsPerSecond = stockWeapon and getShotsPerSecond(stockWeapon.fireMode, stockWeapon.stats)
+        or math.sqrt(lowShots * highShots)
+    plan.bodyClipSize = stockWeapon and stockWeapon.stats.BaseClipSize or nil
+    local windowLow = clamp(bodyShotsPerSecond * bodyFireRateLowFactor, lowShots, highShots)
+    local windowHigh = clamp(bodyShotsPerSecond * bodyFireRateHighFactor, lowShots, highShots)
+    plan.rateWindow = { min = windowLow, max = windowHigh }
+    plan.shotsPerSecond = math.exp(math.log(windowLow) + math.random() * (math.log(windowHigh) - math.log(windowLow)))
+    local reloadGuess = (baseline.reloadMin + baseline.reloadMax) / 2
+    plan.damagePerShot = plan.targetPower * baseline.sustainedDps * (plan.magazineSeconds + reloadGuess)
+        / (plan.magazineSeconds * plan.shotsPerSecond)
+    return plan
+end
+
+-- 0 inside the fire rate window, otherwise how far outside (log ratio).
+local function getRateWindowDistance(shotsPerSecond, window)
+    if shotsPerSecond < window.min then return math.log(window.min / shotsPerSecond) end
+    if shotsPerSecond > window.max then return math.log(shotsPerSecond / window.max) end
+    return 0
 end
 
 -- Solves one combination of parts. Returns { fireRate, clipSize, reloadSeconds, model,
--- distance (outside the band, 0 inside), targetDistance (from the rolled target) }.
+-- distance (outside the band, 0 inside), targetDistance (from the rolled target),
+-- rateDistance (outside the fire rate window) }.
 local function evaluateParts(projectile, formationType, fireMode, stats, pools, baseline, band, plan)
-    local damagePerShot = roll.getEffectiveHitDamage(projectile) * roll.getProjectileCount(formationType)
+    local damagePerShot = getHitDamage(projectile) * roll.getProjectileCount(formationType)
     local fireRate, clipSize, reloadSeconds = solveFireRate(math.max(damagePerShot, 0.001), fireMode, stats,
         pools.ranges, baseline, plan)
     local solvedStats = {
@@ -817,40 +954,57 @@ local function evaluateParts(projectile, formationType, fireMode, stats, pools, 
         fireRate = fireRate, clipSize = clipSize, reloadSeconds = reloadSeconds,
         model = model, distance = getBandDistance(model.power, band),
         targetDistance = math.abs(math.log(model.power / plan.targetPower)),
+        rateDistance = getRateWindowDistance(model.shotsPerSecond, plan.rateWindow),
     }
 end
 
--- Lower is better: being outside the band weighs far more than missing the target.
+-- Lower is better: being outside the band weighs far more than missing the target or
+-- the fire rate window.
 local function getAttemptScore(result)
-    return result.distance * 100 + result.targetDistance
+    return result.distance * 100 + result.targetDistance + rateWindowWeight * result.rateDistance
 end
 
 local function isAcceptable(result)
-    return result.distance == 0 and result.targetDistance <= targetTolerance
+    return result.distance == 0 and result.targetDistance <= targetTolerance and result.rateDistance == 0
 end
 
--- Tries combinations until one lands in the band near its target: first other formations
--- with fewer (too strong) or more (too weak) projectiles, then another projectile with
--- less or more damage. Bounded by maxBalanceAttempts; keeps the best one when none lands.
+-- The damage per shot that would have hit the target inside the fire rate window, from
+-- a result: the power miss and the rate miss both scale it.
+local function getWantedDamagePerShot(result, plan)
+    local model = result.model
+    local windowRate = clamp(model.shotsPerSecond, plan.rateWindow.min, plan.rateWindow.max)
+    return model.damagePerShot * (plan.targetPower / model.power) * (model.shotsPerSecond / windowRate)
+end
+
+-- Tries combinations until one lands in the band near its target and fire rate window.
+-- The projectile is re-picked first (towards the damage per shot that was missing, so a
+-- big pattern gets lighter projectiles); the formation changes only when many projectile
+-- tries still leave the weapon outside the band. Bounded by maxBalanceAttempts; keeps the
+-- best one when none lands (inside the band but off its target: the pattern is kept and
+-- the power sits wherever the floors allow within the band).
 local function balanceParts(parts, fireMode, stats, pools, history, current, baseline, band, plan)
-    local best, formationRepicks = nil, 0
+    local best, projectileRepicks, formationChanged = nil, 0, false
     for attempt = 1, maxBalanceAttempts do
         local result = evaluateParts(parts.projectile, parts.formationType, fireMode, stats, pools, baseline, band, plan)
         result.projectile, result.formationType, result.attempts = parts.projectile, parts.formationType, attempt
+        result.formationChanged = formationChanged
         if best == nil or getAttemptScore(result) < getAttemptScore(best) then best = result end
         if isAcceptable(result) or attempt == maxBalanceAttempts then break end
 
-        local direction = result.model.power > plan.targetPower and -1 or 1
-        local formations = withoutValue(getFormationTypes(roll.getProjectileCount(parts.formationType), direction),
-            current.formation)
-        if formationRepicks < maxFormationRepicksPerProjectile and #formations > 0 then
-            formationRepicks = formationRepicks + 1
-            parts.formationType = roll.pickWeighted(formations, getSelf, current.formation, history.formations)
+        local wantedDamagePerShot = getWantedDamagePerShot(result, plan)
+        local direction = wantedDamagePerShot < result.model.damagePerShot and -1 or 1
+        local count = roll.getProjectileCount(parts.formationType)
+        local formations = withoutValue(getFormationTypes(count, direction), current.formation)
+        if projectileRepicks >= maxProjectileRepicks and best.distance > 0 and #formations > 0 then
+            projectileRepicks = 0
+            formationChanged = true
+            parts.formationType = roll.pickWeighted(formations, getSelf, current.formation, history.formations,
+                roll.getFormationWeight)
         else
-            formationRepicks = 0
-            local candidates = getProjectilesTowards(pools.projectiles,
-                roll.getEffectiveHitDamage(parts.projectile), direction, current.projectile)
-            parts.projectile = roll.pickWeighted(candidates, getProjectileKey, current.projectile, history.projectiles)
+            projectileRepicks = projectileRepicks + 1
+            local candidates = getProjectilesTowards(pools.projectiles, getHitDamage(parts.projectile), direction,
+                current.projectile)
+            parts.projectile = pickProjectileFor(candidates, wantedDamagePerShot / count, history, current)
         end
     end
     return best
@@ -881,10 +1035,6 @@ function roll.createRecipe(pools, history, current)
     local band = getPowerBand(pools)
 
     local body = roll.pickWeighted(pools.bodies, getShortNameKey, current.body, history.bodies)
-    local parts = {
-        projectile = roll.pickWeighted(pools.projectiles, getProjectileKey, current.projectile, history.projectiles),
-        formationType = roll.pickWeighted(getFormationTypes(), getSelf, current.formation, history.formations),
-    }
     local fireMode = rollFireMode()
 
     -- Stats the model does not use (spread, recoil, falloff...) still roll over the stock range.
@@ -892,7 +1042,15 @@ function roll.createRecipe(pools, history, current)
     for statName, range in pairs(pools.ranges) do
         stats[statName] = rollInRange(range)
     end
-    local plan = rollBalancePlan(band, baseline)
+    local plan = rollBalancePlan(band, baseline, pools, body.shortName, fireMode, stats)
+    -- The formation first (size weights), then a projectile whose hit damage suits it.
+    local formationType = roll.pickWeighted(getFormationTypes(), getSelf, current.formation, history.formations,
+        roll.getFormationWeight)
+    local parts = {
+        formationType = formationType,
+        projectile = pickProjectileFor(pools.projectiles,
+            plan.damagePerShot / roll.getProjectileCount(formationType), history, current),
+    }
     local balanced = balanceParts(parts, fireMode, stats, pools, history, current, baseline, band, plan)
     stats.BaseFireRate = balanced.fireRate
     stats.BaseClipSize = balanced.clipSize
@@ -901,6 +1059,8 @@ function roll.createRecipe(pools, history, current)
 
     local projectile, formationType, model = balanced.projectile, balanced.formationType, balanced.model
     model.attempts = balanced.attempts
+    model.formationChanged = balanced.formationChanged
+    model.preferredShotsPerSecond = plan.shotsPerSecond
     model.targetPower = plan.targetPower
     model.baselineSustainedDps = baseline.sustainedDps
 
@@ -923,9 +1083,9 @@ function roll.createRecipe(pools, history, current)
             roll.getBodyFace(body),
             roll.getShotFace(projectile),
             roll.getSpeedFace(model.shotsPerSecond, fireMode, stats.ShotsPerBurst, stats.BaseFireRate),
-            roll.getPatternFace(formationType),
             roll.getMagazineFace(stats.BaseClipSize, stats.ReloadDuration),
             roll.getPowerFace(model.power, band, model.sustainedDps),
+            roll.getPatternFace(formationType),
         },
         resultFace = {
             label = "FORGED WEAPON - " .. tier:upper(),

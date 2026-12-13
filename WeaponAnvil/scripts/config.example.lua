@@ -36,6 +36,13 @@ return {
     -- Allowed values: 0.2 to 3. Example for stronger weapons: { min = 1.0, max = 1.8 }
     powerBand = { min = 0.7, max = 1.3 },
 
+    -- Sounds of the slot machine (the game's own): a tick per stopping reel, a sound by
+    -- power tier when POWER stops, and one at the equip. false turns them all off.
+    sounds = true,
+
+    -- Volume of those sounds: 0 (silent) to 2. 1 is the normal volume.
+    soundVolume = 1.0,
+
     -- How much the mod writes to its log: DEBUG, INFO, WARN or ERROR.
     minLogLevel = "INFO",
 }

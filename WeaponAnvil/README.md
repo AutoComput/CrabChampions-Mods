@@ -21,14 +21,19 @@ Fire rate, clip size and reload are tuned so the weapon is about as strong as a 
 - The reels slow down and stop left to right; the middle row of a stopped reel reads LOCKED and pops briefly.
   They stay a moment, fade, and three new reels spin in their place.
 - Phase 2:
-  - **PATTERN** (green): the shot formation (Single, Triple Arc, Large Ring...) and how many projectiles it fires.
   - **MAGAZINE** (teal): clip size and reload time.
   - **POWER** (pink while it spins): the power tier and the weapon's strength as a multiple of a typical stock
     weapon, for example "RARE x1.0". When it stops it takes the tier's colour.
-- When the last reel stops (about 6 seconds after the key press), the anvil slams and the weapon goes into your
+  - **PATTERN** (green): the shot formation (Single, Triple Arc, Large Ring...) and how many projectiles it fires.
+    It changes the weapon the most, so it stops last, after a slightly longer wait.
+- When PATTERN stops (about 6 seconds after the key press), the anvil slams and the weapon goes into your
   hands. A card at the bottom of the screen then shows the weapon: its name, body / shot / pattern, and fire rate,
   clip size, reload time and power. Its colour is the power tier: common grey, uncommon green, rare blue, epic
   purple, legendary gold.
+- Sounds, all the game's own: a soft tick as each reel stops, a sound by power tier when POWER stops (the
+  game's common, epic and legendary pickup sounds), and a bigger one at the equip, grander for higher tiers.
+  `sounds = false` in the settings turns them off; `soundVolume` (0 to 2) sets their volume. A sound the game
+  has not loaded at that moment is skipped.
 - The reels stay a second so you can read them, then fade away. The weapon card stays for about 12 seconds,
   then fades too.
 - Pressing E while the reels spin does nothing; pressing it after the last reel stopped (also while only the
@@ -48,11 +53,14 @@ Each forged weapon is built to a target strength, so it is neither useless nor a
   more enemies hit), piercing, bounces, homing, proximity damage, lingering damage areas and child projectiles,
   times the projectiles per shot of the formation, times shots per second, with time lost to reloading.
 - The stock weapons, estimated the same way, set the scale: 1.0 is the median stock weapon.
-- Each forge picks a target between 0.7 and 1.3 (`powerBand` in the settings) and sets the fire rate to reach it,
-  within the stock weapons' fire rates. If the parts cannot reach it (a huge projectile in a sixteen-shot ring),
-  it picks another formation, then another projectile.
-- The clip holds a few seconds of fire, as stock weapons do (no more 190-round magazines on a rocket), and never
-  more than 1.5 times the damage of a typical stock magazine. Bigger magazines reload a little longer.
+- Each forge picks a target between 0.7 and 1.3 (`powerBand` in the settings), a formation (big patterns are as
+  welcome as single shots) and a fire rate near the body's own, so a Minigun body stays fast. It then picks a
+  projectile that suits both: light projectiles for a sixteen-shot ring, heavy ones for a single shot, and sets the
+  fire rate to reach the target, within the stock weapons' fire rates. If that misses, it picks another
+  projectile; the formation changes only as a last resort.
+- The clip holds a few seconds of fire, as stock weapons do (no more 190-round magazines on a rocket): at least 4
+  shots and 2.5 seconds, and otherwise no more than 1.5 times the damage of a typical stock magazine. Bigger
+  magazines reload a little longer.
 - The power tier is the weapon's place within that band: the bottom fifth is common, the top fifth legendary.
 - It is an estimate: weapon mods, elements and critical hits are left out, and the projectiles per formation
   are partly guessed.
