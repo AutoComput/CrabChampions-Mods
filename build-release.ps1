@@ -63,6 +63,9 @@ if (Test-Path $stagedConfig) {
     Write-Log "WARN" "Excluded scripts\config.lua from the release"
 }
 
+# Never ship saved in-game state (ModMenu.state): players keep their own.
+Get-ChildItem $stagedMod -Recurse -File -Filter "*.state" | ForEach-Object { Remove-Item $_.FullName; Write-Log "WARN" "Excluded $($_.Name) from the release" }
+
 $zipPath = Join-Path $repoRoot "dist\$modName-v$version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath }
 # Compress-Archive in Windows PowerShell 5.1 writes backslash entry names, which some

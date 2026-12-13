@@ -36,6 +36,8 @@ so that you get `Mods\CustomWeapons\enabled.txt`. The mod turns itself on; no ne
 
 Copy `scripts\config.example.lua` to `scripts\config.lua` and edit it. Updates never overwrite `config.lua`.
 
+With the optional [ModMenu](../ModMenu/README.md) mod installed, press F8 to switch CustomWeapons off and on without restarting. While it is off its keys do nothing; a custom weapon you hold stays equipped. While ModMenu's list is open, the number keys belong to the menu. `enabled = false` in `config.lua` still turns the mod off completely (it is then not listed in ModMenu).
+
 ## Troubleshooting
 
 The mod writes `CustomWeapons.log` in its own folder. To report a problem, run `tools\CollectDiagnostics.bat` and attach the zip it puts on your desktop.

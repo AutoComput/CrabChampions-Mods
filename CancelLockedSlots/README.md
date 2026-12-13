@@ -35,6 +35,10 @@ Copy `scripts\config.example.lua` to `scripts\config.lua` and edit it:
 
 `config.lua` is never included in releases, so updating won't reset your settings.
 
+### Switching it in game
+
+With the optional [ModMenu](../ModMenu/README.md) mod installed, press F8 to switch CancelLockedSlots off and on without restarting. While it is off it leaves slot counts alone; switched back on mid-run, it checks the current run again. Setting `cancelLockedSlots = false` in `config.lua` still turns it off completely (it is then not listed in ModMenu).
+
 ## Checking it works
 
 Open `Mods\CancelLockedSlots\CancelLockedSlots.log` (or `ue4ss\UE4SS.log`) and look for:

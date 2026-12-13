@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- Can be switched off and on in game with the optional ModMenu mod. While off it leaves slot counts alone; switched back on mid-run, it checks the current run again. Without ModMenu nothing changes.
+
 ## 1.0.0
 
 - Cancels Locked Slots' effect while it stays selected, so runs keep Prismatic rank and rewards with normal slot counts.

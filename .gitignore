@@ -3,6 +3,8 @@ dist/
 # Players' personal settings and session logs, in any mod folder.
 */scripts/config.lua
 */*.log
+# ModMenu's saved on/off switches (written in game, personal like config.lua).
+*/*.state
 
 # Local dev setup made by dev-link.ps1: this machine's game folder and the UE4SS types link.
 .gamepath

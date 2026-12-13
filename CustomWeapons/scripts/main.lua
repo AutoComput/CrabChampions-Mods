@@ -11,6 +11,9 @@
 -- overrides. A hotkey equips the next custom weapon; another restores the weapon you
 -- had before.
 --
+-- ModMenu (optional, separate mod) can switch this mod off and on in game; while it is
+-- off, its keys do nothing. See the mod-toggle block and docs\mod-toggle.md.
+--
 -- Confirmed live on 2026-12-12 (game build of 2026-11-14, solo host):
 --   * StaticConstructObject(class, outer, FName, 0, 0, false, false, template) returns a
 --     CrabWeaponDA with every property copied from the template.
@@ -33,7 +36,7 @@
 -- as CustomWeapons.previous.log, so a crash session survives a relaunch.
 -- Bug reports: run tools\CollectDiagnostics.bat.
 local modName = "CustomWeapons"
-local modVersion = "0.1.0"
+local modVersion = "0.2.0"
 
 ------------------------------------------------------------------------------
 -- Configuration
@@ -199,6 +202,62 @@ local function findAssetByShortName(className, shortName)
     end
     return nil
 end
+
+------------------------------------------------------------------------------
+-- ModMenu switch (mod-toggle block v1). Keep identical in every mod: docs\mod-toggle.md.
+------------------------------------------------------------------------------
+-- ModMenu switches mods off and on in game through UE4SS shared variables (each mod
+-- has its own Lua state; these are the one place they meet). Without ModMenu nothing
+-- sets the flag, and a missing flag means enabled, so the mod behaves as before.
+local modToggle = { wasEnabled = true }
+
+-- Returns a shared variable, or nil. Never throws, so a missing API cannot stop the mod.
+function modToggle.get(name)
+    if ModRef == nil then return nil end
+    local ok, value = pcall(ModRef.GetSharedVariable, ModRef, name)
+    if ok then return value end
+    return nil
+end
+
+-- Lists this mod in ModMenu's registry and publishes its version. Safe to repeat: it
+-- runs at load and again on every poll, which also repairs a registry write that lost a race.
+function modToggle.announce()
+    pcall(function()
+        local registry = modToggle.get("ModToggle.Registry")
+        if type(registry) ~= "string" or registry == "" then registry = "," end
+        if not registry:find("," .. modName .. ",", 1, true) then
+            ModRef:SetSharedVariable("ModToggle.Registry", registry .. modName .. ",")
+        end
+        ModRef:SetSharedVariable("ModToggle.Version." .. modName, modVersion)
+    end)
+end
+
+-- True while ModMenu's list is open: the number keys then belong to the menu. A deadline,
+-- not a flag, so a menu that crashed or was unloaded frees the keys by itself.
+function modToggle.isMenuOpen()
+    local openUntil = modToggle.get("ModToggle.MenuOpenUntil")
+    return type(openUntil) == "number" and os.time() <= openUntil
+end
+
+-- True unless ModMenu switched this mod off. Read-only: use it anywhere besides poll().
+function modToggle.isEnabled()
+    return modToggle.get("ModToggle.Enabled." .. modName) ~= false
+end
+
+-- Call from one place only, on the game thread: the poll tick, or the key handler in a
+-- mod with no tick. Returns whether the mod may work, and whether that changed since
+-- the last call (to undo things once).
+function modToggle.poll()
+    modToggle.announce()
+    local isEnabled = modToggle.isEnabled()
+    local hasChanged = isEnabled ~= modToggle.wasEnabled
+    modToggle.wasEnabled = isEnabled
+    if hasChanged then
+        logMessage("INFO", isEnabled and "Switched on in ModMenu, resuming" or "Switched off in ModMenu, idle until switched on")
+    end
+    return isEnabled, hasChanged
+end
+-- End of the mod-toggle block.
 
 ------------------------------------------------------------------------------
 -- Startup
@@ -484,7 +543,12 @@ else
         local now = os.clock()
         if now - (runState.lastKeyPressClock[label] or 0) < keyPressCooldownSeconds then return end
         runState.lastKeyPressClock[label] = now
-        runGuardedOnGameThread(label, callback)
+        runGuardedOnGameThread(label, function()
+            -- ModMenu: its number keys win while its list is open, and a mod switched off
+            -- there ignores its keys. A held custom weapon is left in the player's hands.
+            if modToggle.isMenuOpen() or not modToggle.poll() then return end
+            callback()
+        end)
     end
     RegisterKeyBind(Key[config.cycleKey], function()
         onKeyPressed("equipNextCustomWeapon", equipNextCustomWeapon)
@@ -492,6 +556,8 @@ else
     RegisterKeyBind(Key[config.restoreKey], function()
         onKeyPressed("restoreOriginalWeapon", restoreOriginalWeapon)
     end)
+    -- Only a mod that actually runs is offered in ModMenu: config.lua's enabled = false wins.
+    modToggle.announce()
     logMessage("OK", string.format("Loaded v%s with %d custom weapons (%s: next weapon, %s: restore)",
         modVersion, #weaponDefinitions, config.cycleKey, config.restoreKey))
 end
