@@ -6,7 +6,10 @@
 
 | Mod | What it does | Version |
 |---|---|---|
-| [CancelLockedSlots](CancelLockedSlots/README.md) | Keep **Locked Slots** selected for real Prismatic rank, loot luck and victory rewards, while cancelling its effect so your inventory keeps normal slot counts. | 1.0.0 |
+| [CancelLockedSlots](CancelLockedSlots/README.md) | Keep **Locked Slots** selected for real Prismatic rank, loot luck and victory rewards, while cancelling its effect so your inventory keeps normal slot counts. | 1.1.0 |
+| [CustomWeapons](CustomWeapons/README.md) | Experimental. Build new weapons from existing ones (another weapon's projectile, new name, different stats) and equip them with a hotkey. | 0.2.0 |
+| [ModMenu](ModMenu/README.md) | Switch the other mods here off and on in game: F8 shows them with ON/OFF, number keys switch them. Choices are saved. | 0.1.0 |
+| [WeaponAnvil](WeaponAnvil/README.md) | Experimental. A lobby anvil that forges a random weapon (random body, projectile, shot pattern and stats) and keeps it into the run. | 0.1.0 |
 
 Each mod folder has its own `README.md` (install, settings, troubleshooting) and `CHANGELOG.md`.
 
