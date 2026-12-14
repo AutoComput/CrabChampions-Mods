@@ -74,8 +74,19 @@
 --     (tints the card panel) work from Lua (signatures checked on the UFunctions).
 --   * With 24 reel cards plus the result card, the 30 ms spin loop ran 83 frames in
 --     2.81 s (about 34 ms each, longest gap 41 ms).
--- Not tested: clients in multiplayer (the mod stays idle unless you are alone and the
--- host), continuing a saved run after a restart with a forged weapon, switching
+-- Seen live on 2026-12-13: when a friend joined the lobby, the anvil went away. That was
+-- this mod's own rule (lone host only), not the game. The rule is now: the host, with or
+-- without guests (setting allowWithGuests). A copy from CustomWeapons was held by the
+-- host with a guest in the session at that moment, without trouble on the host's side.
+-- Reported on 2026-12-13 with a guest in the lobby: the anvil showed the game's prompt
+-- ("Pickup Name / You can't enhance anything in your inventory!"). On the host the
+-- interaction sphere was off and forging worked, so it was the guest's copy (BP_Anvil_C
+-- has bReplicates = true, and a component's collision setting is not sent). The anvil is
+-- now host-only: Actor:SetReplicates(false) right after the spawn. Not confirmed on a
+-- guest's screen.
+-- Not tested: what a guest sees of a forged weapon (the copy exists only on the host, so
+-- the guest's game probably gets no weapon asset for it), the mod on a guest's own game
+-- (it stays idle unless you are the host), continuing a saved run after a restart with a forged weapon, switching
 -- between single and dual wield bodies (dual wield bodies are left out for now),
 -- controllers (the interact key is a keyboard key), a forged weapon held during a mod
 -- reload (it is no longer re-equipped at the start of a run), and projectilePool "all"
@@ -137,6 +148,10 @@ local defaultConfig = {
     extraDeniedProjectiles = {},
     -- Key that swaps a forged weapon for the stock weapon it was built on. "" = no key.
     restoreKey = "",
+    -- true: the anvil also works while other players are in your lobby (you must be the
+    -- host). false: only while you are alone; a forged weapon is then swapped for its
+    -- stock body when someone joins.
+    allowWithGuests = true,
     -- How strong a forged weapon is, as multiples of the median stock weapon's modelled
     -- sustained damage per second. Each forge rolls a target evenly between min and max.
     powerBand = { min = 0.7, max = 1.3 },
@@ -492,9 +507,11 @@ local function getLocalPlayer()
     return playerState, playerCharacter, nil
 end
 
--- A forged weapon cannot be sent to other players, so the mod only acts for a lone host.
-local function isSoloHost(playerCharacter)
+-- The mod only acts for the host: a guest cannot spawn the anvil or set a weapon. A forged
+-- weapon exists only on the host, so with allowWithGuests off it also needs a lone host.
+local function isAllowedHost(playerCharacter)
     if not playerCharacter:HasAuthority() then return false end
+    if config.allowWithGuests then return true end
     local playerCount = 0
     for _, playerState in ipairs(FindAllOf("CrabPS") or {}) do
         if isValidObject(playerState) then playerCount = playerCount + 1 end
@@ -919,7 +936,17 @@ local function spawnAnvil(playerCharacter)
         logRateLimited("anvilSpawn", "WARN", "The game refused to spawn the anvil, will retry")
         return
     end
-    logMessage("INFO", "Anvil placed in the lobby")
+    -- Before the game's next network update, so guests never receive this anvil: their
+    -- copy would keep the game's own prompt ("Pickup Name / You can't enhance anything in
+    -- your inventory!"), which only the host's game can turn off, and they cannot forge.
+    local isLocalOnly = pcall(function() anvil:SetReplicates(false) end)
+    logMessage("INFO", "Anvil placed in the lobby" .. (isLocalOnly and "" or " (guests will see it too, with the game's prompt)"))
+end
+
+-- An anvil that is still sent to guests (placed by an earlier version of the mod).
+local function isSentToGuests(anvil)
+    local ok, isReplicated = pcall(function() return anvil.bReplicates end)
+    return ok and isReplicated == true
 end
 
 -- The game's own prompt on this anvil only ever says "You can't enhance anything", and
@@ -937,7 +964,19 @@ local function maintainAnvil(playerCharacter, isWanted)
     for index, anvil in ipairs(modAnvils) do
         if not isWanted or index > 1 then anvil:K2_DestroyActor() end
     end
-    if not isWanted then return nil end
+    -- Destroying it also removes the guests' copy; the next tick places a host-only one.
+    if isWanted and #modAnvils > 0 and isSentToGuests(modAnvils[1]) then
+        modAnvils[1]:K2_DestroyActor()
+        logMessage("INFO", "Anvil replaced by one that only the host has")
+        return nil
+    end
+    if not isWanted then
+        -- Logged, so an anvil that goes away is never a mystery.
+        if #modAnvils > 0 then
+            logMessage("INFO", "Anvil removed: " .. (isInLobby() and "not the host, or guests are not allowed" or "left the lobby"))
+        end
+        return nil
+    end
     if #modAnvils == 0 then
         spawnAnvil(playerCharacter)
         return nil
@@ -1054,12 +1093,12 @@ local function playDueSounds(spin, elapsed)
     end
 end
 
--- Whether the mod may act right now: in the lobby, as the lone host, with a crab spawned.
+-- Whether the mod may act right now: in the lobby, as the host, with a crab spawned.
 -- Returns playerState and playerCharacter when it may.
 local function getPlayerIfAllowed()
     if not isInLobby() then return nil, nil end
     local playerState, playerCharacter = getLocalPlayer()
-    if playerState == nil or not isSoloHost(playerCharacter) then return nil, nil end
+    if playerState == nil or not isAllowedHost(playerCharacter) then return nil, nil end
     return playerState, playerCharacter
 end
 
@@ -1339,8 +1378,8 @@ local function updateHintCard(anvil, playerCharacter, isAllowed)
     reportLostCards("the hint")
 end
 
--- A forged weapon cannot be sent to other players, so it is swapped for its stock body
--- when someone joins. Returns true when a swap happened.
+-- With allowWithGuests off, a forged weapon is swapped for its stock body when someone
+-- joins (it exists only on the host). Returns true when a swap happened.
 local function swapForgedWeaponForStock(playerState, playerCharacter, reason)
     if not playerCharacter:HasAuthority() then return false end
     local bodyName = getBodyNameFromCloneName(getShortNameOrEmpty(playerState.WeaponDA))
@@ -1419,7 +1458,7 @@ local function onPollTick()
     end
     runState.wasLobby = isLobby
 
-    local isAllowed = isSoloHost(playerCharacter)
+    local isAllowed = isAllowedHost(playerCharacter)
     local anvil = maintainAnvil(playerCharacter, isLobby and isAllowed)
     updateHintCard(anvil, playerCharacter, isLobby and isAllowed)
     -- While the result card only waits, the fast loop is off: the poll checks on it and

@@ -11,3 +11,5 @@
 - Forged weapon names fit the HUD (for example "Grub Auto Rifle"); the cards carry the full names. Names skip filler words such as "Shot" or "Weapon" ("Tornado Rifle", not "Shot Rifle") and never repeat a stock weapon's name.
 - A new roll never repeats the body, projectile or formation you hold, and the parts of your last three forged weapons come up much less often.
 - Forging on a body with a built-in weapon mod (Minigun, Flamethrower, Arcane Wand, Ice Staff, Lightning Scepter, Poison Cannon) no longer adds that mod again on every forge; like a pedestal pickup, the old weapon's built-in mod is removed.
+- The anvil stays when friends join your lobby, as long as you are the host (it used to work only while you were alone). Setting `allowWithGuests`; `false` brings the old behaviour back. The log now says when and why the anvil is removed.
+- Only the host has the anvil: friends in your lobby no longer get an anvil of their own that shows the game's prompt "You can't enhance anything in your inventory!".

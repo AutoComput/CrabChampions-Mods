@@ -67,7 +67,10 @@ Each forged weapon is built to a target strength, so it is neither useless nor a
 
 ## Good to know
 
-- Solo only. The mod stays idle when other players are in the session or you are not the host.
+- Host only. The anvil works alone and with friends in your lobby, but never in someone else's lobby.
+  Friends do not see the anvil: only your game has it.
+  What a friend sees of your forged weapon is not tested yet. `allowWithGuests = false` in `config.lua`
+  makes the mod work only while you are alone.
 - A forged weapon exists until you pick another weapon or close the game. Continuing a saved run after a
   restart does not bring it back.
 - Stock weapons are never changed. Every forged weapon is a new copy.

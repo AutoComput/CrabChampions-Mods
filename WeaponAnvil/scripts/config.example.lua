@@ -29,6 +29,11 @@ return {
     -- "" means no key.
     restoreKey = "",
 
+    -- true: the anvil also works while friends are in your lobby. You must be the host;
+    -- the anvil never works in someone else's lobby. false: only while you are alone,
+    -- and a forged weapon is swapped for its stock weapon when someone joins.
+    allowWithGuests = true,
+
     -- How strong a forged weapon is. 1.0 is the median stock weapon's modelled damage per
     -- second (with reloads); each forge picks a target evenly between min and max and sets
     -- fire rate, clip size and reload to match. The power tier on the result card is the
